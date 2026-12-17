@@ -69,6 +69,14 @@ class SPAStaticFiles(StaticFiles):
                 raise
             response = None
         if response is None or response.status_code == 404:
+            # Next static export writes /stranger as stranger.html —
+            # serve it directly so guest pages (e.g. /stranger) load
+            # instead of bouncing through the home redirect.
+            clean = path.strip("/")
+            if clean:
+                page = _FRONTEND_OUT / (clean + ".html")
+                if page.is_file():
+                    return FileResponse(page)
             index = _FRONTEND_OUT / "index.html"
             if index.is_file():
                 return FileResponse(index)

@@ -230,12 +230,26 @@ async def _ai_reply(client: StrangerClient, text: str):
     await client.send({"type": "msg", "text": reply, "ai": True})
 
 
+WIDEN_AFTER_SEC = 20
+
+
 async def _ai_watchdog():
     while True:
         await asyncio.sleep(5)
+        now = time.time()
+        # Gender widen: anyone waiting 20s+ matches the next waiter
+        # regardless of gender filters, so nobody waits forever.
+        async with hub.lock:
+            waiting = [c for c in hub.waiting if not c.closed and c.partner is None]
+            stale = [c for c in waiting if now - c.joined_at >= WIDEN_AFTER_SEC]
+            if len(waiting) >= 2 and stale:
+                a, b = waiting[0], waiting[1]
+                hub.waiting.remove(a)
+                hub.waiting.remove(b)
+                await hub._pair(a, b)
+                continue
         if not AI_URL:
             continue
-        now = time.time()
         for c in list(hub.waiting):
             if c.closed or c.partner is not None:
                 continue

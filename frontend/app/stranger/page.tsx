@@ -164,7 +164,16 @@ export default function StrangerPage() {
       ) : (
         <>
           <div className="px-4 pt-3 text-center text-sm text-zinc-400">
-            {phase === 'waiting' && 'Stranger খুঁজছি…'}
+            {phase === 'waiting' && (
+              <span>
+                Stranger খুঁজছি… (Online: {online})
+                <span className="block text-xs text-zinc-500">
+                  {online <= 1
+                    ? 'এখন শুধু তুমিই আছো — বন্ধুকে এই link পাঠাও: vibe.rifatai.shop/stranger'
+                    : 'আরেকজন এলেই match হয়ে যাবে। ২০ সেকেন্ড পর gender filter ছাড়াই match হবে।'}
+                </span>
+              </span>
+            )}
             {phase === 'chatting' && (partnerAi ? 'আপনি Vibe AI-এর সাথে কথা বলছেন (AI partner)' : 'আপনি একজন stranger-এর সাথে কথা বলছেন। Say hi!')}
             {phase === 'left' && 'Stranger চলে গেছে।'}
             {typing && phase === 'chatting' && <span className="block text-emerald-400">Stranger is typing…</span>}
