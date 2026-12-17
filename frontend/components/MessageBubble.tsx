@@ -161,6 +161,11 @@ export default function MessageBubble({ message, isOwn, isLastOwn, otherUserId, 
         </div>
       </div>
       {isOwn && isLastOwn && seen && <span className="mt-0.5 pr-1 text-[11px] text-zinc-500">Seen</span>}
+      {/* Seen-based disappearing: the countdown has not started yet —
+          this message vanishes N seconds after the other person sees it. */}
+      {message.disappear_seconds != null && !message.expires_at && (
+        <span className="mt-0.5 pr-1 text-[11px] text-zinc-500">⏱ Disappears {message.disappear_seconds}s after seen</span>
+      )}
       </div>
       {!isOwn && menu}
     </div>

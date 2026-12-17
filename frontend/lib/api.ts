@@ -27,6 +27,10 @@ export interface Message {
   media_name: string | null;
   media_size: number | null;
   expires_at: string | null;
+  /** Pending seen-based timer: seconds until disappearance once the
+      recipient reads it. Null when the timer was off or the countdown
+      already started (expires_at set). */
+  disappear_seconds?: number | null;
   expired: boolean;
   /** True when the message was deleted for everyone (content is stripped). */
   deleted?: boolean;
@@ -127,8 +131,8 @@ export function avatarSrc(avatarUrl: string | null | undefined): string | null {
   const sep = avatarUrl.includes('?') ? '&' : '?';
   return `${avatarUrl}${sep}token=${encodeURIComponent(token)}`;
 }
-export async function login(email: string, password: string): Promise<LoginResponse> {
-  return request<LoginResponse>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
+export async function login(identifier: string, password: string): Promise<LoginResponse> {
+  return request<LoginResponse>('/api/auth/login', { method: 'POST', body: JSON.stringify({ identifier, password }) });
 }
 export async function me(): Promise<User> {
   return request<User>('/api/auth/me');
@@ -258,6 +262,8 @@ export interface AdminMessage {
   media_name: string | null;
   media_size: number | null;
   expires_at?: string | null;
+  /** Pending seen-based timer (null once the countdown has started). */
+  disappear_seconds?: number | null;
   expired: boolean;
   /** True when deleted for everyone (admin still sees the full content). */
   deleted?: boolean;

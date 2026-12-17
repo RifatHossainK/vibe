@@ -268,7 +268,7 @@ export default function ChatWindow({ conversation, currentUserId, messages, setM
                   className="shrink-0 rounded-full bg-brand-500 px-3 py-1 text-sm font-semibold text-zinc-950 hover:bg-brand-400 disabled:opacity-50">Set</button>
               </span>
               {timerError && <span className="block px-2 pt-1 text-xs text-red-400">{timerError}</span>}
-              <span className="block px-2 pt-1 text-[11px] text-zinc-500">Messages sent while on disappear after this long, for both of you.</span>
+              <span className="block px-2 pt-1 text-[11px] text-zinc-500">Messages sent while on disappear this long after the other person sees them. Unseen messages never disappear.</span>
             </span>
           )}
         </span>

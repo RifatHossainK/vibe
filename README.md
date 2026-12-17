@@ -1,4 +1,19 @@
-# Vibe — public chat website (Phase 1 + Phase 2)
+# Vibe — public chat website (Phase 1 + Phase 2 + Stranger Chat)
+
+## Stranger Chat (twostrangers.bd-style, 2026-12-18)
+
+`/stranger` — random anonymous 1-to-1 chat, no login needed (logged-in
+users keep their identity server-side only; partners never see it).
+Start → matched with a random stranger → chat with typing + Seen →
+Next for a new stranger, Stop to end, Report to disconnect + save a
+moderation report (admin: GET /api/admin/stranger-reports). Gender
+filters (I am / looking for), live online count, rotating safety
+tips, phone-number/link blocking, rate limit. Messages are stored
+for moderation. Optional AI partner: set STRANGER_AI_URL /
+STRANGER_AI_KEY / STRANGER_AI_MODEL — a user waiting longer than
+STRANGER_AI_AFTER_SEC (default 25s) is paired with a clearly
+labelled Vibe AI partner. Backend tests: backend/test_stranger.py
+(12/12).
 
 Messenger/WhatsApp-style chat at **vibe.rifatai.shop**. Phase 1 is the working
 core: accounts, real-time 1-to-1 messaging, photo/video/audio/voice messages,
@@ -8,7 +23,8 @@ group chats.**
 
 ## What works in Phase 1
 
-- **Auth** — register (display name + email + password), login, logout.
+- **Auth** — register (display name + email + password), login with email
+  OR username, logout.
   bcrypt passwords + JWT (7-day). The first registered user is the admin.
 - **Real-time messaging** — WebSocket. Text arrives instantly, history is
   saved, read receipts (✓ sent / ✓✓ seen), typing indicator, online/offline
@@ -29,15 +45,23 @@ group chats.**
   button; on desktop it has a ✕ Close button. Both return to the chat
   list (mobile) / the empty state (desktop). Clicking another chat
   switches conversations normally.
-- **Disappearing messages** — in any conversation, either participant can
+- **Disappearing messages (seen-based)** — in any conversation, either participant can
   set a timer (⏱ button in the header: Off / 10s / 30s / 1 min / 5 min /
-  custom seconds, max 24h). Messages sent while the timer is on vanish
-  from BOTH users' chat views after that many seconds (a small "This
-  message disappeared" line stays), and the chat-list preview and media
-  album hide them too. Messages are NEVER deleted from the database: the
+  custom seconds, max 24h). A message sent while the timer is on does NOT
+  start counting when sent: it waits, fully visible, until the other person
+  actually opens/reads it — only then does the countdown start (timer
+  seconds from the moment of first read), and it vanishes from BOTH users'
+  chat views when that runs out (a small "This message disappeared" line
+  stays). While waiting, the bubble shows "⏱ Disappears Ns after seen".
+  Unread messages never disappear, however long the timer is; the sender
+  reading their own chat never starts the timer; in a group the first other
+  participant to read starts it. The chat-list preview and media album hide
+  expired messages too. Messages are NEVER deleted from the database: the
   admin still sees them in the read-only conversation view and the Media
   Library, labelled "⏱ disappeared", and can still download the media.
-  Messages sent while the timer is off never disappear.
+  Messages sent while the timer is off never disappear. (Messages sent
+  before the seen-based change already carry a send-time expiry and keep
+  expiring on that old schedule; only new messages use the seen rule.)
 - **Media messages** — send photos (preview in chat), videos (playable),
   audio files, and voice messages (record in the browser, playable).
   Caps: 1 GB for all media types (photo, video, audio, voice). Files are validated
@@ -79,7 +103,10 @@ group chats.**
   picture-in-picture, live call timer, mute/unmute, camera on/off (video),
   end call. If the other side is offline you get "unavailable" and a
   missed-call line is stored; if they are already in a call you get
-  "busy"; if they reject, a missed-call line is stored. Signalling runs
+  "busy"; if they reject, a missed-call line is stored. Remote audio
+  always plays through a dedicated audio element (audio calls and video
+  calls with the camera off included); if the caller hangs up before
+  you answer, the incoming-call popup goes away by itself. Signalling runs
   over the existing WebSocket (`call:invite/accept/reject/end/offer/
   answer/ice/screen`); media is peer-to-peer (no media server). ICE
   servers come from `GET /api/config` — Google STUN by default
@@ -116,7 +143,8 @@ group chats.**
 
 ```
 rifat-chat/
-  backend/          FastAPI + WebSocket + SQLite (SQLAlchemy) + JWT + bcrypt
+  backend/          FastAPI + WebSocket + SQLAlchemy + JWT + bcrypt
+                    (PostgreSQL on Render via DATABASE_URL, SQLite locally)
     app/            main, config, database, models, security, schemas, ws, helpers
     app/routers/    auth, users, conversations, media, admin, config
     run.py          uvicorn entry (PORT env, default 8000)
@@ -124,7 +152,7 @@ rifat-chat/
     test_e2e.py     Phase 1 end-to-end suite (42 checks)
     test_admin.py   Admin dashboard suite (63 checks)
     test_profile.py Profile (username + avatar) suite (38 checks)
-    test_disappearing.py  Disappearing messages suite (29 checks)
+    test_disappearing.py  Disappearing messages suite (50 checks, seen-based)
     test_calls.py   Phase 2 calls + groups suite (73 checks)
     data/           created on first run: vibe.db + uploads/ (not in the repo)
   frontend/         Next.js 14 (App Router) + Tailwind v3 + TypeScript
@@ -178,19 +206,25 @@ the WebSocket all on one port.
 
 1. Push this project to a GitHub repo (e.g. `vibe`).
 2. In Render: **New → Blueprint** → connect the repo → Render reads
-   `render.yaml` and creates the `vibe` web service (Docker, free plan).
+   `render.yaml` and creates the `vibe` web service (Docker, free plan)
+   **plus the free PostgreSQL database `vibe-db`**, whose connection
+   string is injected into the service as `DATABASE_URL`.
    `SECRET_KEY` is auto-generated; `DATA_DIR` is set to `/app/backend/data`.
 3. Wait for the first deploy to finish. Your app will be live at a Render
    URL like `https://vibe-xxxx.onrender.com`. Open it and register the
    first account (it becomes the admin).
 
 **Free-tier limits (honest):** Render free web services spin down after
-inactivity (first visit after idle takes ~30-60s to wake up) and the
-filesystem is **ephemeral** — the SQLite database and uploaded files are
-lost when the service redeploys or restarts. For a production site where
-chats and media must survive restarts, attach a Render persistent disk
-(paid) or move the data directory to persistent storage. That is a
-Phase-2/hosting decision, not a code change.
+inactivity (first visit after idle takes ~30-60s to wake up). Accounts,
+messages, and conversations now live in the free PostgreSQL database, so
+they **survive redeploys and restarts** (the old SQLite file did not).
+Two limits remain: (1) Render's **free PostgreSQL expires after 90
+days** — after that it must be upgraded to a paid plan or replaced with
+a new free database (accounts would need re-registering on a new one);
+(2) the filesystem is still **ephemeral** — uploaded files (photos,
+videos, voice messages, avatars) are lost when the service redeploys or
+restarts. Moving uploads to persistent/object storage is a separate job,
+not part of this change.
 
 ## Point vibe.rifatai.shop at it (Cloudflare DNS)
 
@@ -207,7 +241,8 @@ Phase-2/hosting decision, not a code change.
 | Variable | Default | Notes |
 |---|---|---|
 | `SECRET_KEY` | `dev-secret-change-me` | **Change this in production.** Render generates one via `render.yaml`. |
-| `DATA_DIR` | `backend/data` | SQLite file + uploads live here. |
+| `DATABASE_URL` | *(unset)* | When set, the backend uses PostgreSQL (Render injects it from the free `vibe-db` database; a `postgres://` URL is normalized to `postgresql+psycopg2://` automatically). When unset, local dev keeps using SQLite at `DATA_DIR/vibe.db`. Never commit a real connection string — it comes from the environment only. |
+| `DATA_DIR` | `backend/data` | Uploads live here (+ the SQLite file when `DATABASE_URL` is unset). |
 | `PORT` | `8000` | Render sets this automatically. |
 | `ICE_SERVERS_JSON` | Google STUN only | JSON array of RTCIceServer objects, e.g. `[{"urls":["stun:stun.l.google.com:19302"]},{"urls":["turn:turn.example.com:3478"],"username":"u","credential":"p"}]`. Add a TURN server here if calls fail on strict networks. Invalid JSON falls back to the STUN default. |
 
@@ -238,7 +273,9 @@ Phase-2/hosting decision, not a code change.
 - A TURN server (STUN-only by default — see `ICE_SERVERS_JSON` above).
   Calls may fail between two strict symmetric-NAT networks without one.
 - Push notifications, message search, message editing/deletion.
-- Persistent storage on the free tier (see the Render note above).
+- Persistent storage of uploads on the free tier (see the Render note
+  above — uploaded files are still on instance disk and still lost on
+  redeploy; only the database moved to PostgreSQL).
 - A live browser end-to-end test of real WebRTC calls (the signalling
   state machine is tested live over WS, but a real call needs two real
   browsers — see TESTS.md).

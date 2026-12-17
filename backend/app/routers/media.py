@@ -139,6 +139,8 @@ async def upload_media(
     from ..models import _utcnow
 
     now = _utcnow()
+    # SEEN-based disappearing: waits for the recipient's first read
+    # (expires_at=None, disappear_seconds=timer) — never send-time expiry.
     msg = models.Message(
         conversation_id=conversation_id,
         sender_id=current_user.id,
@@ -147,7 +149,8 @@ async def upload_media(
         media_name=safe_name,
         media_size=total,
         file_path=str(dest_path),
-        expires_at=helpers.expires_at_for(conv, now),
+        expires_at=None,
+        disappear_seconds=helpers.disappear_seconds_for(conv),
         created_at=now,
     )
     db.add(msg)

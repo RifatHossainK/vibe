@@ -169,6 +169,28 @@ export default function ChatPage() {
             },
           };
         }));
+      } else if (msg.type === 'message_expiring') {
+        // A message's disappearing countdown just started (the other
+        // side saw it): swap in the updated message — it now carries
+        // expires_at, and the 1-second expiry intervals strip it (chat
+        // + list preview) once that time passes.
+        const updated = msg.message;
+        const open = selectedRef.current;
+        if (open && msg.conversation_id === open.id) {
+          setMessages((prev) => prev.map((m) => (m.id === msg.message_id ? updated : m)));
+        }
+        setConversations((prev) => prev.map((c) => {
+          if (c.id !== msg.conversation_id) return c;
+          if (c.last_message?.id !== msg.message_id) return c;
+          return {
+            ...c,
+            last_message: {
+              ...c.last_message,
+              expires_at: updated.expires_at,
+              expired: updated.expired,
+            },
+          };
+        }));
       } else if (msg.type === 'typing') {
         if (selectedRef.current?.id === msg.conversation_id && msg.user_id !== u.id) {
           setTypingUser(msg.typing ? { conversationId: msg.conversation_id, userId: msg.user_id } : null);

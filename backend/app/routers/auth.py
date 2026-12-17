@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import helpers, models, schemas
@@ -59,7 +60,21 @@ def register(payload: schemas.RegisterRequest, db: Session = Depends(get_db)):
 
 @router.post("/login")
 def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(models.User.email == payload.email).first()
+    # One identifier for both: "@" means email, anything else is a
+    # username (usernames are stored lowercase, so match case-insensitively).
+    ident = payload.identifier.strip()
+    if "@" in ident:
+        user = (
+            db.query(models.User)
+            .filter(func.lower(models.User.email) == ident.lower())
+            .first()
+        )
+    else:
+        user = (
+            db.query(models.User)
+            .filter(models.User.username == ident.lower())
+            .first()
+        )
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Incorrect email or password")
     token = create_access_token(user.id)

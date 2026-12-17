@@ -32,15 +32,29 @@ def is_expired(msg) -> bool:
 
 
 def expires_at_for(conv, created_at) -> datetime | None:
-    """Expiry for a message sent now in this conversation.
+    """Legacy send-time expiry (created_at + timer).
 
-    Timer on (>0) -> created_at + timer. Timer off (0) -> None (never).
+    Kept for backwards compatibility only — no send path uses it any
+    more. Disappearing messages are now SEEN-based: a message sent
+    while the timer is on is stored with expires_at=None and
+    disappear_seconds=timer, and mark_as_read() starts the countdown
+    (expires_at = read time + timer) when the recipient first reads it.
     """
     seconds = getattr(conv, "disappearing_seconds", 0) or 0
     if seconds <= 0:
         return None
     base = _naive(created_at) if created_at is not None else _now_naive()
     return base + timedelta(seconds=seconds)
+
+
+def disappear_seconds_for(conv) -> int | None:
+    """Pending disappearing timer for a message sent now in this conversation.
+
+    Timer on (>0) -> the timer in seconds (countdown starts on first
+    read). Timer off (0) -> None (never disappears).
+    """
+    seconds = getattr(conv, "disappearing_seconds", 0) or 0
+    return seconds if seconds > 0 else None
 
 USERNAME_RE = re.compile(r"^[a-z0-9_]{3,20}$")
 
@@ -223,6 +237,11 @@ def message_to_dict(db: Session, msg: models.Message, for_admin: bool = False, v
         "media_name": media_name,
         "media_size": media_size,
         "expires_at": msg.expires_at.isoformat() if msg.expires_at else None,
+        # Pending seen-based timer: seconds until disappearance once the
+        # recipient reads it. None when the timer was off, the countdown
+        # already started (expires_at set), or the message is not a
+        # disappearing one. Admin views get this field too.
+        "disappear_seconds": getattr(msg, "disappear_seconds", None),
         "expired": expired,
         "deleted": deleted_everyone,
         "deleted_for_everyone": deleted_everyone,
@@ -347,9 +366,25 @@ def conversation_to_dict(db: Session, conv: models.Conversation, user_id: int) -
     }
 
 
-def mark_as_read(db: Session, conversation_id: int, user_id: int) -> None:
+def mark_as_read(db: Session, conversation_id: int, user_id: int) -> list[dict]:
     """Insert message_reads rows for all messages from the OTHER user
-    in this conversation that the caller has not read yet."""
+    in this conversation that the caller has not read yet.
+
+    SEEN-based disappearing: for each message the caller reads for the
+    FIRST time, if it is a pending disappearing message (kind != "call",
+    disappear_seconds set, expires_at not yet set, not deleted for
+    everyone), the countdown starts NOW: expires_at = now + timer and
+    disappear_seconds is cleared. The sender's own read can never
+    start a timer — this only ever inserts rows for messages from the
+    OTHER user, and a message's timer is started by its recipient.
+
+    GROUP chats: the timer starts when the FIRST other participant
+    reads the message (a later reader finds expires_at already set
+    and does nothing). That is the deliberate rule: one read = seen.
+
+    Returns the dicts (via message_to_dict) of the messages whose
+    timer just started, so callers can broadcast them live.
+    """
     msgs = (
         db.query(models.Message)
         .filter(
@@ -364,7 +399,21 @@ def mark_as_read(db: Session, conversation_id: int, user_id: int) -> None:
         .filter(models.MessageRead.user_id == user_id)
         .all()
     }
+    now = _now_naive()
+    started: list[models.Message] = []
     for m in msgs:
-        if m.id not in existing:
-            db.add(models.MessageRead(message_id=m.id, user_id=user_id))
+        if m.id in existing:
+            continue
+        db.add(models.MessageRead(message_id=m.id, user_id=user_id))
+        # First read by a non-sender: start the disappearing countdown.
+        if (
+            getattr(m, "kind", None) != "call"
+            and getattr(m, "disappear_seconds", None) is not None
+            and getattr(m, "expires_at", None) is None
+            and not is_deleted_for_everyone(m)
+        ):
+            m.expires_at = now + timedelta(seconds=int(m.disappear_seconds))
+            m.disappear_seconds = None
+            started.append(m)
     db.commit()
+    return [message_to_dict(db, m) for m in started]

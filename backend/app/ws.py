@@ -81,6 +81,26 @@ async def broadcast_message_deleted(
     )
 
 
+async def broadcast_message_expiring(
+    conversation_id: int,
+    message_id: int,
+    message_dict: dict,
+    participant_ids: list[int],
+):
+    """Tell every participant (including the reader) that a message's
+    disappearing countdown just started — the recipient saw it, so
+    expires_at is now set. message_dict is the updated message."""
+    await manager.send_to_users(
+        participant_ids,
+        {
+            "type": "message_expiring",
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "message": message_dict,
+        },
+    )
+
+
 async def broadcast_read(conversation_id: int, reader_id: int, participant_ids: list[int]):
     others = [uid for uid in participant_ids if uid != reader_id]
     await manager.send_to_users(
@@ -213,12 +233,15 @@ async def websocket_endpoint(websocket: WebSocket, token: str | None = None):
                         models.Conversation.id == conversation_id
                     ).first()
                     now = _utcnow()
+                    # SEEN-based disappearing: waits for the recipient's
+                    # first read — never send-time expiry.
                     msg = models.Message(
                         conversation_id=conversation_id,
                         sender_id=user_id,
                         kind="text",
                         content=content,
-                        expires_at=helpers.expires_at_for(conv, now) if conv else None,
+                        expires_at=None,
+                        disappear_seconds=helpers.disappear_seconds_for(conv) if conv else None,
                         created_at=now,
                     )
                     db.add(msg)
@@ -267,17 +290,22 @@ async def websocket_endpoint(websocket: WebSocket, token: str | None = None):
                     )
                     continue
                 db = SessionLocal()
+                started = []
                 try:
                     if not helpers.is_participant(db, conversation_id, user_id):
                         await websocket.send_json(
                             {"type": "error", "detail": "Not a participant of this conversation"}
                         )
                         continue
-                    helpers.mark_as_read(db, conversation_id, user_id)
+                    started = helpers.mark_as_read(db, conversation_id, user_id)
                     participant_ids = helpers.get_participant_ids(db, conversation_id)
                 finally:
                     db.close()
                 await broadcast_read(conversation_id, user_id, participant_ids)
+                for msg_dict in started:
+                    await broadcast_message_expiring(
+                        conversation_id, msg_dict["id"], msg_dict, participant_ids
+                    )
 
             elif msg_type == "call:invite":
                 conversation_id = data.get("conversation_id")

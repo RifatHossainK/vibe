@@ -24,6 +24,7 @@ export default function CallView({ conversationId, peer, callType, state, localS
   onError: (msg: string) => void;
 }) {
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
@@ -33,12 +34,35 @@ export default function CallView({ conversationId, peer, callType, state, localS
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
 
+  const hasRemoteVideo = !!remoteStream?.getVideoTracks().some((t) => t.enabled && t.readyState === 'live');
+  const isVideo = callType === 'video';
+
+  // Remote audio plays through a dedicated <audio> element that is ALWAYS
+  // rendered — an audio call has no <video> element at all, and a video
+  // call's <video> element only mounts once a live video track exists, so
+  // without this the remote stream had nowhere to play (no sound, and
+  // black video when the track arrived after the first render).
+  useEffect(() => {
+    const el = remoteAudioRef.current;
+    if (el && remoteStream) {
+      el.srcObject = remoteStream;
+      // Autoplay with sound can be refused until the user has interacted
+      // with the page; the call itself was started by a tap, and this
+      // retries whenever the call state changes (e.g. on connect).
+      el.play().catch(() => undefined);
+    }
+  }, [remoteStream, state]);
+  // The remote <video> mounts only once a live video track exists, so
+  // re-attach when it appears — the stream object itself does not change
+  // when a new track arrives (same MediaStream, new track).
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) remoteVideoRef.current.srcObject = remoteStream;
-  }, [remoteStream]);
+  }, [remoteStream, hasRemoteVideo]);
+  // Same remount trap for the local preview: toggling the camera off and
+  // on again remounts the <video> element, so re-attach then too.
   useEffect(() => {
     if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
-  }, [localStream]);
+  }, [localStream, cameraOff]);
 
   // Live MM:SS timer once connected.
   useEffect(() => {
@@ -48,9 +72,6 @@ export default function CallView({ conversationId, peer, callType, state, localS
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
   }, [connectedAt]);
-
-  const hasRemoteVideo = !!remoteStream?.getVideoTracks().some((t) => t.enabled && t.readyState === 'live');
-  const isVideo = callType === 'video';
 
   function handleMute() { setMuted(onMuteToggle()); }
   function handleCamera() { setCameraOff(onCameraToggle()); }
@@ -109,8 +130,12 @@ export default function CallView({ conversationId, peer, callType, state, localS
     <div className="fixed inset-0 z-[60] flex flex-col bg-zinc-950">
       {/* Remote tile */}
       <div className="relative flex min-h-0 flex-1 items-center justify-center bg-zinc-900">
+        {/* Dedicated remote-audio element: always present, even for audio
+            calls and video calls with the camera off. The remote <video>
+            below is muted (picture only) so the audio never plays twice. */}
+        <audio ref={remoteAudioRef} autoPlay className="hidden" />
         {isVideo && hasRemoteVideo ? (
-          <video ref={remoteVideoRef} autoPlay playsInline className="h-full w-full object-contain" />
+          <video ref={remoteVideoRef} autoPlay playsInline muted className="h-full w-full object-contain" />
         ) : (
           <div className="flex flex-col items-center">
             <span className="relative">

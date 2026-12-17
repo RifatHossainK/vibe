@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from . import ws
 from .config import DATA_DIR
 from .database import Base, engine, ensure_schema
-from .routers import admin, auth, config, conversations, media, users
+from .routers import admin, auth, config, conversations, media, stranger, users
 
 app = FastAPI(title="Vibe")
 
@@ -28,6 +28,7 @@ app.include_router(users.router)
 app.include_router(conversations.router)
 app.include_router(media.router)
 app.include_router(ws.router)
+app.include_router(stranger.router)
 
 
 @app.on_event("startup")

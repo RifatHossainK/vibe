@@ -82,6 +82,13 @@ class Message(Base):
     # None = never (timer was off when sent). Messages are NEVER deleted
     # from the database — the admin panel still shows them.
     expires_at = Column(DateTime, nullable=True)
+    # SEEN-based disappearing: when the timer is on at send time the
+    # message is stored with expires_at=None and disappear_seconds set
+    # to the timer. The countdown only starts when the recipient first
+    # reads it (helpers.mark_as_read): expires_at = read time + this
+    # value, and disappear_seconds is cleared. NULL = no pending timer
+    # (timer was off, timer already started, or kind "call").
+    disappear_seconds = Column(Integer, nullable=True)
     # Delete-for-me: JSON array (as text) of user ids for whom this
     # message is hidden. Delete-for-everyone: 1 = hidden for all
     # participants (shown as "This message was deleted"). The row is
@@ -105,3 +112,43 @@ class MessageRead(Base):
     read_at = Column(DateTime, default=_utcnow, nullable=False)
 
     __table_args__ = (UniqueConstraint("message_id", "user_id"),)
+
+
+class StrangerSession(Base):
+    __tablename__ = "stranger_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    a_client = Column(String(32), nullable=False)
+    b_client = Column(String(32), nullable=False)
+    a_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    b_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    ai_partner = Column(Integer, default=0, nullable=False)
+    started_at = Column(DateTime, default=_utcnow, nullable=False)
+    ended_at = Column(DateTime, nullable=True)
+
+
+class StrangerMessage(Base):
+    __tablename__ = "stranger_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(
+        Integer, ForeignKey("stranger_sessions.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    sender_client = Column(String(32), nullable=False)
+    sender_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    text = Column(Text, nullable=False)
+    is_ai = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime, default=_utcnow, index=True, nullable=False)
+
+
+class StrangerReport(Base):
+    __tablename__ = "stranger_reports"
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(
+        Integer, ForeignKey("stranger_sessions.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    reporter_client = Column(String(32), nullable=False)
+    reported_client = Column(String(32), nullable=False)
+    reason = Column(String(300), default="", nullable=False)
+    created_at = Column(DateTime, default=_utcnow, index=True, nullable=False)

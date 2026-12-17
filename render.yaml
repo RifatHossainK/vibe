@@ -1,6 +1,18 @@
 # Vibe — Render Blueprint (free tier).
 # Deploy: push this repo to GitHub, then in Render: New → Blueprint → pick the repo.
-# Render reads this file and creates the service below.
+# Render reads this file and creates the service + database below.
+#
+# Database (2026-11-18): the SQLite file on the free web service was wiped
+# on every redeploy/restart, so accounts disappeared. The free PostgreSQL
+# database below now holds all accounts, messages, and conversations — it
+# survives redeploys. Render injects its connection string as DATABASE_URL
+# into the web service (fromDatabase), and the backend uses PostgreSQL
+# whenever DATABASE_URL is set, SQLite locally when it is not.
+# Free-tier note: Render's free PostgreSQL expires after 90 days. After
+# that it must be upgraded to a paid plan or replaced with a new free
+# database (and accounts would need re-registering on the new one).
+# Uploaded files still live on the web service's disk and are still lost
+# on redeploy — that is out of scope for this change.
 services:
   - type: web
     name: vibe
@@ -12,3 +24,25 @@ services:
         generateValue: true
       - key: DATA_DIR
         value: /app/backend/data
+      - key: DATABASE_URL
+        fromDatabase:
+          name: vibe-db
+          property: connectionString
+      # Stranger Chat AI partner (optional): set STRANGER_AI_URL to an
+      # OpenAI-compatible chat endpoint (e.g. RIFAT AI STUDIO
+      # https://ai.rifatai.shop/v1/chat/completions) and STRANGER_AI_KEY
+      # to its key. Unset = human-only matching.
+      - key: STRANGER_AI_URL
+        sync: false
+      - key: STRANGER_AI_KEY
+        sync: false
+      - key: STRANGER_AI_MODEL
+        value: qwen3.5-9b
+      - key: STRANGER_AI_AFTER_SEC
+        value: "25"
+
+databases:
+  - name: vibe-db
+    plan: free
+    databaseName: vibe
+    user: vibe

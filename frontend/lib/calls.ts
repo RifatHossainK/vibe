@@ -290,6 +290,15 @@ export class CallManager {
         break;
       }
       case 'call:end': {
+        if (this.pendingInvite && msg.conversation_id === this.pendingInvite.conversation_id) {
+          // Caller hung up (or disconnected) before we answered: the
+          // incoming-call popup must go away. Without this the modal
+          // stayed on screen forever — the invite lives in pendingInvite,
+          // not conversationId, so the check below dropped the message.
+          this.pendingInvite = null;
+          this.cb.onCallEnded('Caller hung up');
+          return;
+        }
         if (msg.conversation_id !== this.conversationId) return;
         const dur = msg.duration_seconds;
         this.endCallLocal(dur ? `Call ended · ${formatDuration(dur)}` : 'Call ended');

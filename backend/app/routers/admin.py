@@ -387,3 +387,40 @@ def export_media(
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="vibe-media.zip"'},
     )
+
+
+@router.get("/stranger-reports")
+def stranger_reports(db: Session = Depends(get_db), admin: models.User = Depends(get_admin)):
+    rows = (
+        db.query(models.StrangerReport)
+        .order_by(models.StrangerReport.id.desc())
+        .limit(100)
+        .all()
+    )
+    out = []
+    for r in rows:
+        msgs = []
+        if r.session_id:
+            msgs = [
+                {
+                    "sender_client": m.sender_client,
+                    "text": m.text,
+                    "is_ai": bool(m.is_ai),
+                    "created_at": m.created_at.isoformat() if m.created_at else None,
+                }
+                for m in db.query(models.StrangerMessage)
+                .filter(models.StrangerMessage.session_id == r.session_id)
+                .order_by(models.StrangerMessage.id.asc())
+                .limit(100)
+                .all()
+            ]
+        out.append({
+            "id": r.id,
+            "session_id": r.session_id,
+            "reporter_client": r.reporter_client,
+            "reported_client": r.reported_client,
+            "reason": r.reason,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "messages": msgs,
+        })
+    return {"reports": out}

@@ -46,11 +46,11 @@ async def main():
         id_b = b.get("id")
 
         # login both
-        r = await c.post("/api/auth/login", json={"email": "alice@example.com", "password": "secret123"})
+        r = await c.post("/api/auth/login", json={"identifier": "alice@example.com", "password": "secret123"})
         check("login A 200", r.status_code == 200 and "access_token" in r.json(), str(r.status_code))
-        r = await c.post("/api/auth/login", json={"email": "bob@example.com", "password": "secret123"})
+        r = await c.post("/api/auth/login", json={"identifier": "bob@example.com", "password": "secret123"})
         check("login B 200", r.status_code == 200, str(r.status_code))
-        r = await c.post("/api/auth/login", json={"email": "bob@example.com", "password": "wrongpass"})
+        r = await c.post("/api/auth/login", json={"identifier": "bob@example.com", "password": "wrongpass"})
         check("login wrong password 401", r.status_code == 401, str(r.status_code))
 
         # me

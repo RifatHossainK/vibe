@@ -1,3 +1,5 @@
+import os
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
@@ -6,11 +8,37 @@ from .config import DATA_DIR
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 (DATA_DIR / "uploads").mkdir(parents=True, exist_ok=True)
 
-SQLALCHEMY_DATABASE_URL = f"sqlite:///{DATA_DIR / 'vibe.db'}"
+# Database selection (2026-11-18): PostgreSQL on Render, SQLite locally.
+# When DATABASE_URL is set (Render injects it from the free PostgreSQL
+# database in render.yaml), the backend uses PostgreSQL. When it is not
+# set (local dev), behaviour is exactly as before: a SQLite file at
+# DATA_DIR/vibe.db. No secret is stored here — the URL comes from the
+# environment only, never from a committed file.
+#
+# Render injects DATABASE_URL starting with "postgres://", which
+# SQLAlchemy 2.x no longer accepts (the "postgres://" scheme was removed
+# in 2.0). Normalize it to "postgresql+psycopg2://": SQLAlchemy 2.x's
+# bare "postgresql://" dialect defaults to the psycopg (v3) driver,
+# which is NOT installed — the installed driver is psycopg2-binary
+# (see requirements.txt), so the dialect must name psycopg2 explicitly.
+# A plain "postgresql://" URL is normalized the same way.
+_DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+if _DATABASE_URL.startswith("postgres://"):
+    _DATABASE_URL = "postgresql+psycopg2://" + _DATABASE_URL[len("postgres://"):]
+elif _DATABASE_URL.startswith("postgresql://"):
+    _DATABASE_URL = "postgresql+psycopg2://" + _DATABASE_URL[len("postgresql://"):]
+if _DATABASE_URL:
+    SQLALCHEMY_DATABASE_URL = _DATABASE_URL
+    # PostgreSQL: no check_same_thread (that is SQLite-only). pool_pre_ping
+    # drops stale pooled connections (Render free services spin down when
+    # idle, which otherwise leaves dead connections in the pool).
+    engine = create_engine(SQLALCHEMY_DATABASE_URL, pool_pre_ping=True)
+else:
+    SQLALCHEMY_DATABASE_URL = f"sqlite:///{DATA_DIR / 'vibe.db'}"
+    engine = create_engine(
+        SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
+    )
 
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
-)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
@@ -29,11 +57,24 @@ def ensure_schema():
 
     create_all() only creates missing tables, so a database made before
     a column existed needs ALTER TABLE. This is idempotent: it checks
-    PRAGMA table_info first and only adds what is missing. It also
-    backfills a username for every existing user that has none (from
-    the email local-part, uniquified), so no data is wiped.
+    SQLAlchemy inspect().get_columns() first and only adds what is
+    missing. It also backfills a username for every existing user that
+    has none (from the email local-part, uniquified), so no data is
+    wiped.
+
+    Dialect note: the ALTER TABLE statements use types that work on
+    both SQLite and PostgreSQL (VARCHAR / INTEGER / TEXT, plus
+    CREATE UNIQUE INDEX IF NOT EXISTS) — except the expires_at column,
+    which needs TIMESTAMP on PostgreSQL (there is no DATETIME type)
+    and DATETIME on SQLite, so its type is picked from the engine
+    dialect below.
     """
     from sqlalchemy import inspect, text
+
+    is_postgres = engine.dialect.name == "postgresql"
+    # PostgreSQL has no DATETIME type; SQLite has no TIMESTAMP keyword
+    # in this position (DATETIME is its native spelling).
+    expires_at_type = "TIMESTAMP" if is_postgres else "DATETIME"
 
     cols = {c["name"] for c in inspect(engine).get_columns("users")}
     with engine.begin() as conn:
@@ -61,7 +102,11 @@ def ensure_schema():
     msg_cols = {c["name"] for c in inspect(engine).get_columns("messages")}
     with engine.begin() as conn:
         if "expires_at" not in msg_cols:
-            conn.execute(text("ALTER TABLE messages ADD COLUMN expires_at DATETIME"))
+            conn.execute(
+                text(f"ALTER TABLE messages ADD COLUMN expires_at {expires_at_type}")
+            )
+        if "disappear_seconds" not in msg_cols:
+            conn.execute(text("ALTER TABLE messages ADD COLUMN disappear_seconds INTEGER"))
         if "deleted_for" not in msg_cols:
             conn.execute(
                 text("ALTER TABLE messages ADD COLUMN deleted_for TEXT NOT NULL DEFAULT '[]'")

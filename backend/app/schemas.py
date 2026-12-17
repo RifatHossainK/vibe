@@ -16,7 +16,9 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    email: EmailStr
+    # Single identifier: the user's email OR their username.
+    # "@" means email, anything else means username (case-insensitive).
+    identifier: str = Field(..., min_length=1, max_length=254)
     password: str
 
 

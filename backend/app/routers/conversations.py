@@ -6,7 +6,12 @@ from sqlalchemy.orm import Session
 from .. import helpers, models, schemas
 from ..database import get_db
 from ..security import get_current_user
-from ..ws import broadcast_message, broadcast_message_deleted, broadcast_read
+from ..ws import (
+    broadcast_message,
+    broadcast_message_deleted,
+    broadcast_message_expiring,
+    broadcast_read,
+)
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 
@@ -247,12 +252,16 @@ async def send_message(
     from ..models import _utcnow
 
     now = _utcnow()
+    # SEEN-based disappearing: a message sent while the timer is on
+    # waits (expires_at=None, disappear_seconds=timer) until the
+    # recipient first reads it — only then does the countdown start.
     msg = models.Message(
         conversation_id=conversation_id,
         sender_id=current_user.id,
         kind="text",
         content=payload.content,
-        expires_at=helpers.expires_at_for(conv, now),
+        expires_at=None,
+        disappear_seconds=helpers.disappear_seconds_for(conv),
         created_at=now,
     )
     db.add(msg)
@@ -378,9 +387,13 @@ async def mark_read(
     db: Session = Depends(get_db),
 ):
     _require_participant(db, conversation_id, current_user.id)
-    helpers.mark_as_read(db, conversation_id, current_user.id)
+    started = helpers.mark_as_read(db, conversation_id, current_user.id)
     participant_ids = helpers.get_participant_ids(db, conversation_id)
     await broadcast_read(conversation_id, current_user.id, participant_ids)
+    for msg_dict in started:
+        await broadcast_message_expiring(
+            conversation_id, msg_dict["id"], msg_dict, participant_ids
+        )
     return {"ok": True}
 
 

@@ -1,12 +1,128 @@
 # Vibe Phase 1 + Admin dashboard — test report
 
+## PostgreSQL migration (2026-11-18) — Render free PostgreSQL (90-day free tier)
+
+Problem: on Render FREE the SQLite file (`DATA_DIR/vibe.db`) was wiped on
+every redeploy/restart, so user accounts disappeared. Fix: the backend now
+reads `DATABASE_URL` from the environment. When it is set (Render injects
+it from the free `vibe-db` database added to `render.yaml`, via
+`fromDatabase: {name: vibe-db, property: connectionString}`), it uses
+PostgreSQL; when it is unset (local dev) it keeps the exact old SQLite
+behaviour (same file, same `check_same_thread` connect arg). Changes:
+`backend/app/database.py` (DATABASE_URL read + `postgres://` →
+`postgresql+psycopg2://` normalization — SQLAlchemy 2.x rejects
+`postgres://`, and its bare `postgresql://` dialect needs the psycopg
+(v3) driver, which is not installed; the installed driver is
+psycopg2-binary, so the dialect names psycopg2 explicitly;
+PostgreSQL engine without `check_same_thread`, `pool_pre_ping=True`;
+`ensure_schema()` picks TIMESTAMP instead of DATETIME for the
+`expires_at` column on PostgreSQL, DATETIME on SQLite; stale PRAGMA
+docstring fixed), `backend/requirements.txt` (`psycopg2-binary==2.9.10`),
+`render.yaml` (free `vibe-db`, `databaseName`/`user` `vibe`, DATABASE_URL
+linked to the web service), README.md + this file (docs). No feature
+behaviour, API shape, or auth logic changed; the call-audio fix and the
+login-by-username feature are untouched and included in this ZIP.
+Verification: all backend suites re-run on SQLite (local fallback) —
+test_e2e.py 42/42, test_admin.py 63/63, test_profile.py 38/38,
+test_disappearing.py 50/50, test_calls.py 73/73, test_delete.py 103/103,
+test_login_username.py 16/16 (385/385 total) — AND the same seven suites
+re-run against a REAL local PostgreSQL 16 (installed in this VM,
+one fresh database per suite, `DATABASE_URL` with the `postgres://`
+scheme Render injects): **same 385/385, all PASS**. Direct proof the
+data really landed in PostgreSQL: `\d messages` shows `expires_at
+timestamp without time zone`, with 3 users / 4 messages / conversations
+present in the `vibe_e2e` database after the run. Migration-path check
+on real PostgreSQL: on a scratch database with `expires_at` and
+`username` dropped, `ensure_schema()` re-added them (`expires_at` as
+`timestamp without time zone`, unique index `ix_users_username`
+recreated) and a second run was a no-op (idempotent). A mocked-engine
+unit check also confirmed the dialect branch: TIMESTAMP on PostgreSQL,
+DATETIME on SQLite, every other ALTER identical. `psycopg2-binary`
+2.9.10 installed in the backend venv (`import psycopg2` → 2.9.10);
+caught during testing that SQLAlchemy 2.1.9's bare `postgresql://`
+dialect needs the psycopg (v3) driver, which is why the code
+normalizes to `postgresql+psycopg2://`.
+**Honest limits:** Render's free PostgreSQL **expires after 90 days** —
+after that it must be upgraded to paid or replaced with a new free
+database (accounts would need re-registering on a new one). Uploaded
+files still live on the web service's disk and are still lost on
+redeploy — moving them to persistent/object storage is a separate job,
+out of scope here.
+
+## Login with email OR username (2026-11-18) — 16/16 new checks PASS + all backend suites PASS
+
+User request: log in with either email or username. `POST /api/auth/login`
+now takes one `identifier`: "@" means email (matched case-insensitively),
+anything else means username (stored lowercase, matched case-insensitively).
+Wrong identifier or wrong password still returns the same 401
+"Incorrect email or password". The login page field is now
+"Email or username" (plain text input — the old `type="email"` would have
+rejected usernames in the browser). Register, tokens, and everything else
+are unchanged. **This ZIP also contains the call-audio fix below** (the
+dedicated `<audio>` element, the video remount fix, and the stuck
+incoming-call popup fix were already in the workspace when packaged).
+
+Coordinator independent re-run (fresh DBs, one server per suite):
+**test_e2e.py 42/42, test_admin.py 63/63, test_profile.py 38/38,
+test_disappearing.py 50/50, test_calls.py 73/73, test_delete.py 103/103,
+test_login_username.py 16/16 — 385 checks total, all PASS.**
+`npx tsc --noEmit` exit 0; `npm run build` exit 0.
+Honest limits: no live browser test was possible in this VM — his real
+login test (email and username, on the site where the account was made)
+is still the proof. Note: localhost and vibe.rifatai.shop have separate
+databases — an account made on one cannot log in on the other — and the
+Render FREE database is wiped on every redeploy, so accounts made on the
+live site before a redeploy are gone and must be re-registered.
+(Before the PostgreSQL migration below, the live database itself was
+also wiped on redeploy; after it, accounts survive redeploys.)
+
+## Call audio fix (2026-11-18) — 26/26 node logic checks PASS + all backend suites PASS
+
+Bug (live-tested by the user): in calls nothing could be heard and video
+did not work either. Two root causes, both in the frontend:
+1. `components/CallView.tsx` attached the remote stream only to a `<video>`
+   element that renders only for video calls *with* a live video track —
+   audio calls had no element at all, so the audio had nowhere to play.
+   Fix: a dedicated `<audio autoPlay>` element that is always rendered;
+   the remote `<video>` is now `muted` (picture only) so audio never
+   plays twice. The audio effect also retries `.play()` when the call
+   state changes, in case autoplay was refused at first.
+2. The same remount trap hid video too: `pc.ontrack` fires once per
+   track, but the remote stream object never changes identity, so the
+   attach effect never re-ran when the `<video>` element mounted later
+   (black video). Fix: the video effect now depends on `hasRemoteVideo`,
+   and the local preview effect on `cameraOff` (same trap after a
+   camera off/on toggle).
+3. Stuck incoming-call popup (found while investigating the user's
+   "popup stays" remark): when the caller hangs up before the callee
+   answers, the server relays `call:end` to the callee, but
+   `lib/calls.ts` dropped it — the callee's `conversationId` is still
+   null (the invite lives in `pendingInvite`). Fix: `handleMessage`
+   clears a matching pending invite on `call:end` and fires
+   `onCallEnded('Caller hung up')`, so the modal unmounts.
+   Verified against the real `calls.ts` (compiled from source, mocked
+   RTCPeerConnection/MediaStream): pending invite cleared on hang-up, a
+   fresh invite rings again afterwards, an unrelated `call:end` leaves
+   the invite alone, and all normal flows still work
+   (26/26 checks, `node run.cjs` in the coordinator harness).
+
+Coordinator independent re-run (fresh DBs, different ports):
+**test_e2e.py 42/42, test_admin.py 63/63, test_profile.py 38/38,
+test_disappearing.py 50/50, test_calls.py 73/73, test_delete.py 103/103
+— 369 checks total, all PASS.** `npx tsc --noEmit` exit 0;
+`npm run build` exit 0 (8/8 pages, /chat 17.8 kB).
+Honest limits: no live browser/mic/camera test was possible in this VM —
+the two-browser call test is still the real proof. STUN-only still
+applies: two strict symmetric-NAT networks may fail to connect at all
+(a TURN server is needed then, not included).
+
 ## Phase 2 (calls + groups) — backend: test_calls.py 73/73 PASS + all regressions PASS
 
 Run: fresh DB per suite (`DATA_DIR=/tmp/vibe-coord-*/data`), plus
 `python -m py_compile` on every changed `.py` file. Coordinator
 independent re-run (fresh DBs, different ports): **test_e2e.py 42/42,
-test_admin.py 63/63, test_profile.py 38/38, test_disappearing.py 29/29,
-test_calls.py 73/73 — 245 checks total, all PASS.**
+test_admin.py 63/63, test_profile.py 38/38, test_disappearing.py 50/50,
+test_calls.py 73/73 — 266 checks total, all PASS.**
 
 ### test_calls.py 73/73 PASS (PORT=8006)
 
@@ -97,7 +213,7 @@ without auth; admin conversations list shows the group
   symmetric-NAT networks may fail until a TURN server is added via
   `ICE_SERVERS_JSON`.
 
-## Close fix + profile (avatar/username) + disappearing messages — backend: 172/172 PASS
+## Close fix + profile (avatar/username) + disappearing messages — backend: 193/193 PASS
 
 Run: fresh DB per suite (`DATA_DIR=/tmp/vibe-*-test/data`), plus
 `python -m py_compile` on every changed `.py` file.
@@ -124,27 +240,48 @@ Run: fresh DB per suite (`DATA_DIR=/tmp/vibe-*-test/data`), plus
 - Replace avatar → 201, new bytes served; remove avatar → 200,
   `avatar_url` null, avatar route → 404, `me` shows null.
 
-### test_disappearing.py 29/29 PASS (PORT=8005)
+### test_disappearing.py 50/50 PASS (PORT=8005) — SEEN-based rule
 
 - Timer defaults to 0 (off). A message sent while OFF has
-  `expires_at` null, `expired` false.
+  `expires_at` null, `disappear_seconds` null, `expired` false.
 - Timer validation: negative → 422; >86400 → 422; non-participant → 403;
   missing conversation → 404.
 - B sets the timer to 10s → 200, `disappearing_seconds` 10. A message
   sent while OFF stays non-expiring after the timer turns on.
-- Text + photo sent while ON carry `expires_at` ≈ sent + 10s,
-  `expired` false; both visible to B (content + `media_url`) and the
-  photo is in the album before expiry.
-- After 11s: both are `expired: true` with content/media **stripped**
-  (null) in B's history AND in A's history (sender side); the chat-list
-  preview's last message is expired with content null; the photo is
-  gone from the album; B's direct download → 404.
+- Text + photo sent while ON are PENDING, not expiring:
+  `expires_at` null, `disappear_seconds` 10, `expired` false; both
+  visible to B (content + `media_url`) and the photo is in the album
+  before any read. Merely fetching history (GET) does NOT start the
+  timer. The sender reading their own chat (POST /read as A) does NOT
+  start it either.
+- UNREAD NEVER EXPIRES: after waiting 11s (past the 10s timer) with
+  nobody reading, both messages are still fully visible with
+  `expires_at` null, and the list preview still shows the pending
+  photo (not expired).
+- B reads (REST POST /read) → both messages get `expires_at` ≈ read
+  time + 10s and `disappear_seconds` cleared, content still visible;
+  a second read does NOT restart the timer (same `expires_at`).
+- After 11s from B's read: both are `expired: true` with content/media
+  **stripped** (null) in B's history AND in A's history (sender side);
+  the chat-list preview's last message is expired with content null;
+  the photo is gone from the album; B's direct download → 404.
 - Admin still sees everything: conversation messages return the full
   text + `media_url` with `expired: true`; the Media Library still
   lists the photo with `expired: true`; admin direct download → 200,
   bytes match.
 - Timer set back to 0 → new messages have no expiry. A WS-sent message
-  while the timer is on also gets `expires_at`.
+  while the timer is on (60s) is pending (`disappear_seconds` 60,
+  `expires_at` null); B's WS "read" starts its timer and BOTH sides
+  receive `{"type": "message_expiring"}` with `expires_at` ≈ now+60s
+  and `disappear_seconds` null; REST history agrees.
+- GROUP first-reader rule: group timer 5s; the message stays visible
+  6s past the timer while unread; C (first reader) POST /read starts
+  it (`expires_at` ≈ now+5s); B reading second does NOT restart it
+  (same `expires_at`); 6s later it is expired for everyone.
+- Old rows: messages sent before this change already carry a send-time
+  `expires_at` and keep expiring on the old schedule; only new
+  messages use the seen rule (fresh DBs have no old rows, so this is
+  by construction, not directly tested).
 
 ### Migration check (pre-existing DB): PASS
 
